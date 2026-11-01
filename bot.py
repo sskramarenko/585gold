@@ -49,7 +49,7 @@ MORNING_HOUR = 10           # час утренних напоминаний (М
 THANKS_SUMMARY_WEEKDAY = 4  # пятница — итоги благодарностей
 THANKS_SUMMARY_HOUR = 17
 
-VERSION = "2026-10-16 · 19:10"   # видно в логах и по команде /version
+VERSION = "2026-11-01 · 12:30"   # видно в логах и по команде /version
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
@@ -94,7 +94,8 @@ EMPLOYEES = {
     "Оля":     ["оля", "ольга", "иванова", "оленька"],
 }
 
-# у кого ежемесячная премия по KPI
+# базовый список премируемых. В сводки попадают ВСЕ, у кого есть карта KPI,
+# даже если их тут нет — см. premium_list()
 PREMIUM_STAFF = ["Вика К.", "Света", "Лёша", "Оля"]
 
 # базовый набор KPI: код, название, вес, план, тип (больше/меньше — лучше)
@@ -1127,13 +1128,29 @@ def premium_percent(emp: str) -> tuple[float, list[str], bool]:
     return total, lines, complete
 
 
+def premium_list() -> list[str]:
+    """Кого показывать в сводках по премии.
+
+    Берём всех, у кого уже есть карта KPI (её создаёт первое обращение
+    /card Имя или /fact Имя ...), плюс базовый список PREMIUM_STAFF.
+    Порядок — как в EMPLOYEES. Убрать человека из сводки можно, удалив
+    все его KPI командой /delkpi Имя код.
+    """
+    order = list(EMPLOYEES.keys())
+    have = {emp for emp, card in data.get("kpi", {}).items() if card}
+    have.update(PREMIUM_STAFF)
+    result = [emp for emp in order if emp in have]
+    result += [emp for emp in sorted(have) if emp not in order]
+    return result
+
+
 @router.message(Command("card", "kpi", "карта"))
 async def cmd_card(message: Message):
     remember(message)
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
         lines = ["📊 <b>Мотивационные карты</b>\n"]
-        for emp in PREMIUM_STAFF:
+        for emp in premium_list():
             total, _, complete = premium_percent(emp)
             lines.append(f"<b>{emp}</b> — {total:.1f}%" + ("" if complete else " <i>(не всё внесено)</i>"))
         lines.append("\nПодробно: <code>/card Оля</code> · расчёт: <code>/bonuses</code>")
@@ -1367,7 +1384,7 @@ async def cmd_premium_one(message: Message):
 async def cmd_premiums(message: Message):
     period = now_msk().strftime("%m.%Y")
     rows, missing = [], []
-    for emp in PREMIUM_STAFF:
+    for emp in premium_list():
         total, _, complete = premium_percent(emp)
         rows.append((emp, total, complete))
         if not complete:
@@ -1390,7 +1407,7 @@ async def cmd_close_month(message: Message):
         return
     period = (now_msk().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     lines = [f"🔒 <b>Месяц {period} зафиксирован</b>\n"]
-    for emp in PREMIUM_STAFF:
+    for emp in premium_list():
         total, _, _ = premium_percent(emp)
         card = kpi_card(emp)
         data["kpi_history"].setdefault(emp, {})[period] = {
@@ -2312,7 +2329,7 @@ async def daily_checks(bot: Bot) -> None:
         data["done"]["kpi"] = today_str
         save_data()
         period = (now.replace(day=1) - timedelta(days=1)).strftime("%m.%Y")
-        missing = [emp for emp in PREMIUM_STAFF if not premium_percent(emp)[2]]
+        missing = [emp for emp in premium_list() if not premium_percent(emp)[2]]
         await say(bot,
                   f"📊 <b>Пора закрыть KPI за {period}</b>\n\n"
                   f"Внести факт: <code>/fact Оля проекты 95</code>\n"
@@ -2402,7 +2419,7 @@ async def main() -> None:
     log.info("Хранилище копий: %s", STORAGE_CHAT or "не задано (ADMIN_IDS пуст)")
     log.info("ВЕРСИЯ %s", VERSION)
     log.info("Сотрудников: %s · с премией: %s · слов: %s",
-             len(EMPLOYEES), len(PREMIUM_STAFF), len(SECRET_WORDS))
+             len(EMPLOYEES), len(premium_list()), len(SECRET_WORDS))
     log.info("Разрешённые чаты: %s · руководители: %s",
              ALLOWED_CHATS or "(пока все — задайте ALLOWED_CHATS)",
              ADMIN_IDS or "(пока все — задайте ADMIN_IDS)")
