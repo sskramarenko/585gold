@@ -43,13 +43,14 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, ErrorEvent,
 TASK_WARN_DAYS = 2          # за сколько дней напоминать о сроке
 VACATION_WARN_DAYS = 14     # за сколько дней предупреждать об отпуске
 BIRTHDAY_WARN_DAYS = 3      # за сколько дней напоминать о дне рождения
-TIMESHEET_DAYS = (15,)      # числа месяца, когда напоминать про табель (плюс последний день)
+TIMESHEET_DAYS = (1, 16)    # числа месяца для напоминания про табель;
+                            # если выпало на выходной — перенос на понедельник
 KPI_REMIND_DAY = 1          # число месяца для напоминания о факте KPI
 MORNING_HOUR = 10           # час утренних напоминаний (МСК)
 THANKS_SUMMARY_WEEKDAY = 4  # пятница — итоги благодарностей
 THANKS_SUMMARY_HOUR = 17
 
-VERSION = "2026-11-01 · 12:30"   # видно в логах и по команде /version
+VERSION = "2026-11-16 · 14:45"   # видно в логах и по команде /version
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
@@ -2257,33 +2258,36 @@ async def daily_checks(bot: Bot) -> None:
     today = now.date()
     today_str = today.strftime("%Y-%m-%d")
 
-    # 1. поручения: скорый срок, сегодня, просрочка
-    soon, due, overdue = [], [], []
-    for t in data["tasks"]:
-        if t["done"]:
-            continue
-        d = datetime.strptime(t["deadline"], "%Y-%m-%d").date()
-        left = (d - today).days
-        if left < 0:
-            if t.get("overdue_at") != today_str:
-                t["overdue_at"] = today_str
-                overdue.append(t)
-        elif left == 0:
-            due.append(t)
-        elif left <= TASK_WARN_DAYS and not t.get("warned"):
-            t["warned"] = True
-            soon.append(t)
-    if soon or due or overdue:
-        save_data()
-        blocks = []
-        if due:
-            blocks.append("🟠 <b>Срок сегодня</b>\n" + "\n".join(task_line(t) for t in due))
-        if soon:
-            blocks.append("🟡 <b>Скоро срок</b>\n" + "\n".join(task_line(t) for t in soon))
-        if overdue:
-            blocks.append("🔴 <b>Просрочено</b>\n" + "\n".join(task_line(t) for t in overdue))
-        await say(bot, "📋 <b>Поручения</b>\n\n" + "\n\n".join(blocks) +
-                       "\n\nЗакрыть: <code>/done номер</code>")
+    # 1. поручения: скорый срок, сегодня, просрочка.
+    # Только по будням: в субботу и воскресенье утреннее сообщение не уходит,
+    # отметки «уже напомнили» не ставятся — всё всплывёт в понедельник.
+    if today.weekday() < 5:
+        soon, due, overdue = [], [], []
+        for t in data["tasks"]:
+            if t["done"]:
+                continue
+            d = datetime.strptime(t["deadline"], "%Y-%m-%d").date()
+            left = (d - today).days
+            if left < 0:
+                if t.get("overdue_at") != today_str:
+                    t["overdue_at"] = today_str
+                    overdue.append(t)
+            elif left == 0:
+                due.append(t)
+            elif left <= TASK_WARN_DAYS and not t.get("warned"):
+                t["warned"] = True
+                soon.append(t)
+        if soon or due or overdue:
+            save_data()
+            blocks = []
+            if due:
+                blocks.append("🟠 <b>Срок сегодня</b>\n" + "\n".join(task_line(t) for t in due))
+            if soon:
+                blocks.append("🟡 <b>Скоро срок</b>\n" + "\n".join(task_line(t) for t in soon))
+            if overdue:
+                blocks.append("🔴 <b>Просрочено</b>\n" + "\n".join(task_line(t) for t in overdue))
+            await say(bot, "📋 <b>Поручения</b>\n\n" + "\n\n".join(blocks) +
+                           "\n\nЗакрыть: <code>/done номер</code>")
 
     # 2. отпуска: за две недели — передача дел
     for v in data["vacations"]:
@@ -2316,12 +2320,22 @@ async def daily_checks(bot: Bot) -> None:
             save_data()
             await say(bot, f"🎂 Через {BIRTHDAY_WARN_DAYS} дня день рождения у <b>{emp}</b> ({ddmm}).")
 
-    # 4. табель
-    last_day = monthrange(today.year, today.month)[1]
-    if (today.day in TIMESHEET_DAYS or today.day == last_day) and data["done"].get("ts") != today_str:
+    # 4. табель: 1-го и 16-го, а если это суббота или воскресенье —
+    #    в ближайший понедельник после них
+    ts_day = None
+    for day in TIMESHEET_DAYS:
+        if day > monthrange(today.year, today.month)[1]:
+            continue
+        target = today.replace(day=day)
+        while target.weekday() >= 5:          # сдвигаем на понедельник
+            target += timedelta(days=1)
+        if target == today:
+            ts_day = day
+            break
+    if ts_day is not None and data["done"].get("ts") != today_str:
         data["done"]["ts"] = today_str
         save_data()
-        half = "первую половину месяца" if today.day in TIMESHEET_DAYS else "месяц"
+        half = "первую половину месяца" if ts_day == 16 else "прошлый месяц"
         await say(bot, f"🗓 <b>Напоминание про табель</b>\nПора закрыть {half}.")
 
     # 5. KPI первого числа
