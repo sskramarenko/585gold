@@ -1,0 +1,22 @@
+name: Mini App smoke tests
+on:
+  push:
+    branches: [mini-app]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install "aiogram>=3.7,<4" "aiohttp>=3.9,<4"
+      - run: python -m py_compile bot.py miniapp.py miniapp_auth.py miniapp_actions.py test_miniapp.py
+      - run: python test_miniapp.py
+      - name: Check frontend JavaScript syntax
+        run: |
+          python -c 'from pathlib import Path; s=Path("miniapp_live.html").read_text(); Path("/tmp/miniapp.js").write_text(s.rsplit("<script>",1)[1].split("</script>",1)[0])'
+          node --check /tmp/miniapp.js
