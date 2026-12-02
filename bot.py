@@ -50,11 +50,12 @@ MORNING_HOUR = 10           # час утренних напоминаний (М
 THANKS_SUMMARY_WEEKDAY = 4  # пятница — итоги благодарностей
 THANKS_SUMMARY_HOUR = 17
 
-VERSION = "2026-11-16 · 14:45"   # видно в логах и по команде /version
+VERSION = "2026-12-03 · Mini App RC1"   # видно в логах и по команде /version
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
-DATA_FILE = BASE_DIR / "cb_data.json"
+DATA_FILE = Path(os.getenv("CB_DATA_FILE", str(BASE_DIR / "cb_data.json")))
+MINIAPP_ENABLED = os.getenv("MINIAPP_ENABLED", "0") == "1"
 
 ALLOWED_CHATS = {int(x) for x in os.getenv("ALLOWED_CHATS", "").replace(" ", "").split(",")
                  if x.lstrip("-").isdigit()}
@@ -293,7 +294,9 @@ DIRTY = {"flag": False}
 def save_data() -> None:
     DIRTY["flag"] = True
     try:
-        DATA_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp = DATA_FILE.with_name(DATA_FILE.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
     except Exception as e:
         log.warning("Не сохранить данные: %s", e)
 
@@ -316,7 +319,7 @@ def remember(obj) -> None:
         data["users"][uid] = u.first_name or u.username or "Коллега"
         if u.username:
             data["tg"][uid] = u.username
-        if uid not in data["bind"]:         # пробуем узнать человека сами
+        if uid not in data["bind"] and not MINIAPP_ENABLED:         # пробуем узнать человека сами
             guess = (data.get("nicks", {}).get((u.username or "").lower())
                      or match_employee(u.username or "")
                      or match_employee(f"{u.first_name or ''} {u.last_name or ''}")
@@ -329,7 +332,7 @@ def remember(obj) -> None:
 
 
 def is_admin(user_id: int) -> bool:
-    return not ADMIN_IDS or user_id in ADMIN_IDS
+    return user_id in ADMIN_IDS if MINIAPP_ENABLED else (not ADMIN_IDS or user_id in ADMIN_IDS)
 
 
 def parse_date(text: str) -> datetime | None:
@@ -520,6 +523,9 @@ async def cmd_iam(message: Message):
     emp, _, variants = take_employee(body[1])
     if not emp:
         await message.answer(ask_who(variants, body[1]))
+        return
+    if MINIAPP_ENABLED and not is_admin(message.from_user.id) and data["bind"].get(str(message.from_user.id)) != emp:
+        await message.answer("Привязку сотрудника подтверждает руководитель через /bind.")
         return
     data["bind"][str(message.from_user.id)] = emp
     save_data()
@@ -913,6 +919,8 @@ def my_name(user_id: int) -> str | None:
     bound = data.get("bind", {}).get(uid)
     if bound in EMPLOYEES:
         return bound
+    if MINIAPP_ENABLED:
+        return None
     nick = data.get("tg", {}).get(uid)
     if nick:
         emp = data.get("nicks", {}).get(nick.lower()) or match_employee(nick)
@@ -1213,6 +1221,8 @@ def _kpi_edit(message: Message, field_name: str) -> str:
         return (f"Не хватает KPI или значения. Пример: "
                 f"<code>/{field_name} {emp.split()[0]} проекты 40</code>")
 
+    if MINIAPP_ENABLED and not is_admin(message.from_user.id) and my_name(message.from_user.id) != emp:
+        return "Внести факт можно только по своей карте."
     card = kpi_card(emp)
     num = parse_number(words[-1], as_percent=(field_name == "вес"))
     if num is None:
@@ -1407,6 +1417,13 @@ async def cmd_close_month(message: Message):
         await message.answer("Закрывать месяц может только руководитель.")
         return
     period = (now_msk().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    if MINIAPP_ENABLED:
+        if any(period in data["kpi_history"].get(n, {}) for n in premium_list()):
+            await message.answer("Месяц уже закрыт.")
+            return
+        if any(not data["kpi"].get(n) or any(i["fact"] is None for i in data["kpi"][n].values()) or abs(sum(i["weight"] for i in data["kpi"][n].values())-100)>1e-6 for n in premium_list()):
+            await message.answer("Внесите все факты и проверьте веса KPI.")
+            return
     lines = [f"🔒 <b>Месяц {period} зафиксирован</b>\n"]
     for emp in premium_list():
         total, _, _ = premium_percent(emp)
@@ -2183,9 +2200,10 @@ async def backup_to_telegram(bot: Bot, reason: str = "") -> bool:
         return False
     try:
         stamp = now_msk().strftime("%d.%m.%Y %H:%M")
+        snapshot_bytes = data_bytes()
         sent = await bot.send_document(
             STORAGE_CHAT,
-            BufferedInputFile(data_bytes(), filename="cb_data.json"),
+            BufferedInputFile(snapshot_bytes, filename="cb_data.json"),
             caption=(f"💾 Память бота · {stamp}\n"
                      f"поручений {len(data.get('tasks', []))}, "
                      f"карт KPI {len(data.get('kpi', {}))}, "
@@ -2198,7 +2216,7 @@ async def backup_to_telegram(bot: Bot, reason: str = "") -> bool:
         except Exception:
             pass
         await bot.pin_chat_message(STORAGE_CHAT, sent.message_id, disable_notification=True)
-        DIRTY["flag"] = False
+        DIRTY["flag"] = data_bytes() != snapshot_bytes
         log.info("Копия данных сохранена в телеграм")
         return True
     except Exception as e:
@@ -2426,6 +2444,9 @@ async def main() -> None:
     # берём свежую копию из телеграма, и только если и там пусто — подложку из репозитория.
     if DATA_SOURCE["from"] != "disk":
         restored = await restore_from_telegram(bot)
+        if MINIAPP_ENABLED and not restored:
+            await bot.session.close()
+            raise RuntimeError("Refusing to start Mini App with an unverified seed database. Restore the latest backup first.")
         if not restored and DATA_SOURCE["from"] == "seed":
             save_data()
             log.info("Копии в телеграме нет — работаем с подложкой из репозитория")
@@ -2439,7 +2460,19 @@ async def main() -> None:
              ADMIN_IDS or "(пока все — задайте ADMIN_IDS)")
     log.info("ИИ-помощник: %s", f"{AI_PROVIDER}, модель {AI_MODEL or 'по умолчанию'}" if AI_KEY else "выключен")
     asyncio.create_task(scheduler(bot))
-    await dp.start_polling(bot)
+    runner = None
+    if MINIAPP_ENABLED:
+        import sys
+        from miniapp import start
+        try:
+            runner = await start(sys.modules[__name__], bot)
+        except Exception:
+            log.exception("Mini App startup failed; existing Telegram bot continues")
+    try:
+        await dp.start_polling(bot)
+    finally:
+        if runner is not None:
+            await runner.cleanup()
 
 
 if __name__ == "__main__":
