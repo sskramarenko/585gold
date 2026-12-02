@@ -50,7 +50,7 @@ MORNING_HOUR = 10           # час утренних напоминаний (М
 THANKS_SUMMARY_WEEKDAY = 4  # пятница — итоги благодарностей
 THANKS_SUMMARY_HOUR = 17
 
-VERSION = "2026-12-03 · Mini App RC1"   # видно в логах и по команде /version
+VERSION = "2026-12-03 · Mini App RC2"   # видно в логах и по команде /version
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
@@ -2037,10 +2037,53 @@ async def cmd_ai_reset(message: Message):
     ai_history.pop(message.chat.id, None)
     await message.answer("Контекст разговора с помощником очищен.")
 
+# ---------------------------------------------------------------- запуск C&B Office из группы
+
+OFFICE_URL = "https://t.me/CB585_bot?startapp"
+OFFICE_LAUNCH_AT = datetime(2026, 12, 4, 8, 0, tzinfo=MSK)
+OFFICE_LAUNCH_KEY = "office:launch:2026-12-04"
+OFFICE_ANNOUNCEMENT = (
+    "<b>Коллеги, обновили нашего бота C&amp;B585.</b>\n\n"
+    "Теперь запоминать команды не нужно. По кнопке ниже открывается C&amp;B Office прямо в Telegram.\n\n"
+    "В приложении можно посмотреть и закрыть поручения, внести факты KPI, посмотреть премии и график отпусков, "
+    "подать заявку на отгул и поблагодарить коллегу.\n\n"
+    "Все прежние данные и команды сохранены. Попробуйте приложение в работе. "
+    "Если что-то неудобно или чего-то не хватает — напишите в чат."
+)
+
+def office_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Открыть C&B Office", url=OFFICE_URL)]])
+
+@router.message(Command("office"))
+async def cmd_office(message: Message):
+    await message.answer("<b>C&amp;B Office</b> — поручения, KPI, отпуска и другие функции отдела.",
+                         reply_markup=office_keyboard())
+
+async def office_launch(bot: Bot, now: datetime) -> bool:
+    # One-time announcement, confined to the one configured working group.
+    if not MINIAPP_ENABLED or len(ALLOWED_CHATS) != 1 or not ADMIN_IDS:
+        return False
+    chat_id = next(iter(ALLOWED_CHATS))
+    if chat_id >= 0 or not OFFICE_LAUNCH_AT <= now < OFFICE_LAUNCH_AT + timedelta(hours=1):
+        return False
+    if OFFICE_LAUNCH_KEY in data["done"]:
+        return False
+    sent = await bot.send_message(chat_id, OFFICE_ANNOUNCEMENT, reply_markup=office_keyboard())
+    data["done"][OFFICE_LAUNCH_KEY] = str(sent.message_id)
+    save_data()
+    try:
+        await bot.pin_chat_message(chat_id, sent.message_id, disable_notification=True)
+    except Exception:
+        log.warning("C&B Office announcement sent but pinning failed")
+    log.info("C&B Office launch announcement sent")
+    return True
+
 # ---------------------------------------------------------------- справка
 
 HELP = (
     "🤖 <b>Бот отдела C&amp;B</b>\n\n"
+    "Открыть приложение: /office\n\n"
     "<b>Поручения</b>\n"
     "/task — поставить: <code>/task Оля свести оклады до 20.10</code>\n"
     "    нескольким сразу: <code>/task Максим, Вика Г., Света отчёт до 19 окт</code>\n"
@@ -2189,7 +2232,7 @@ COMMANDS = {
     "iam": cmd_iam, "bind": cmd_bind, "team": cmd_team,
     "export": cmd_export, "import": cmd_import,
     "game": cmd_game, "игра": cmd_game, "score": cmd_scores,
-    "version": cmd_version, "whoami": cmd_whoami, "help": cmd_help,
+    "version": cmd_version, "whoami": cmd_whoami, "help": cmd_help, "office": cmd_office,
 }
 
 # ---------------------------------------------------------------- память в телеграме
@@ -2310,7 +2353,7 @@ async def daily_checks(bot: Bot) -> None:
             if overdue:
                 blocks.append("🔴 <b>Просрочено</b>\n" + "\n".join(task_line(t) for t in overdue))
             await say(bot, "📋 <b>Поручения</b>\n\n" + "\n\n".join(blocks) +
-                           "\n\nЗакрыть: <code>/done номер</code>")
+                           f"\n\n<a href=\"{OFFICE_URL}\">Открыть C&amp;B Office</a> · /office\nЗакрыть: <code>/done номер</code>")
 
     # 2. отпуска: за две недели — передача дел
     for v in data["vacations"]:
@@ -2402,6 +2445,7 @@ async def scheduler(bot: Bot) -> None:
     while True:
         try:
             now = now_msk()
+            await office_launch(bot, now)
             if now.hour == MORNING_HOUR and data["done"].get("daily") != now.strftime("%Y-%m-%d"):
                 data["done"]["daily"] = now.strftime("%Y-%m-%d")
                 save_data()
@@ -2410,7 +2454,7 @@ async def scheduler(bot: Bot) -> None:
                 await weekly_thanks(bot)
         except Exception as e:
             log.warning("Ошибка расписания: %s", e)
-        await asyncio.sleep(300)
+        await asyncio.sleep(20)
 
 # ---------------------------------------------------------------- запуск
 
