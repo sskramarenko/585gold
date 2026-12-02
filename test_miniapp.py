@@ -88,6 +88,27 @@ async def test():
                     assert "telegram-web-app.js" in await r.text()
         finally:
             await runner.cleanup()
+    # Verify the dated group launch never fires early, outside the group, or twice.
+    from datetime import timedelta
+    class AnnouncementBot:
+        def __init__(self): self.sent=[]; self.pinned=[]
+        async def send_message(self, chat_id, text, **kwargs):
+            from types import SimpleNamespace
+            self.sent.append((chat_id,text,kwargs))
+            return SimpleNamespace(message_id=42)
+        async def pin_chat_message(self,chat_id,message_id,**kwargs):
+            self.pinned.append((chat_id,message_id))
+    ab=AnnouncementBot()
+    b.MINIAPP_ENABLED=True
+    b.save_data=lambda: None
+    b.data["done"].pop(b.OFFICE_LAUNCH_KEY,None)
+    assert not await b.office_launch(ab,b.OFFICE_LAUNCH_AT-timedelta(seconds=1))
+    assert not await b.office_launch(ab,b.OFFICE_LAUNCH_AT+timedelta(hours=1))
+    assert await b.office_launch(ab,b.OFFICE_LAUNCH_AT)
+    assert not await b.office_launch(ab,b.OFFICE_LAUNCH_AT+timedelta(seconds=20))
+    assert len(ab.sent)==1 and ab.sent[0][0]==-10001
+    assert ab.sent[0][2]["reply_markup"].inline_keyboard[0][0].url==b.OFFICE_URL
+    assert ab.pinned==[(-10001,42)]
     print("Mini App smoke tests passed")
 
 if __name__=="__main__": asyncio.run(test())
