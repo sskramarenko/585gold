@@ -54,8 +54,10 @@ VERSION = "2026-12-03 · Mini App RC1"   # видно в логах и по ко
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
-DATA_FILE = Path(os.getenv("CB_DATA_FILE", str(BASE_DIR / "cb_data.json")))
-MINIAPP_ENABLED = os.getenv("MINIAPP_ENABLED", "0") == "1"
+MINIAPP_ENABLED = os.getenv("MINIAPP_ENABLED", "1") == "1"
+# Dedicated release branch: use Bothost persistent volume when available.
+DEFAULT_DATA_PATH = Path("/app/data/cb_data.json") if MINIAPP_ENABLED and Path("/app/data").is_dir() else BASE_DIR / "cb_data.json"
+DATA_FILE = Path(os.getenv("CB_DATA_FILE", str(DEFAULT_DATA_PATH)))
 
 ALLOWED_CHATS = {int(x) for x in os.getenv("ALLOWED_CHATS", "").replace(" ", "").split(",")
                  if x.lstrip("-").isdigit()}
@@ -2469,6 +2471,20 @@ async def main() -> None:
         from miniapp import start
         try:
             runner = await start(sys.modules[__name__], bot)
+            # Bot API configures the menu; no token is ever included in the web page.
+            try:
+                from aiogram.types import MenuButtonWebApp, WebAppInfo
+                from urllib.parse import urlsplit
+                domain = (os.getenv("MINIAPP_URL") or os.getenv("DOMAIN") or "").strip()
+                url = domain if "://" in domain else "https://" + domain
+                parsed = urlsplit(url)
+                if domain and parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+                    await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="C&B Office", web_app=WebAppInfo(url=url.rstrip("/") + "/")))
+                    log.info("Mini App menu configured")
+                else:
+                    log.info("Mini App: DOMAIN not set; configure menu in BotFather")
+            except Exception:
+                log.warning("Mini App menu setup failed; configure menu in BotFather")
         except Exception:
             log.exception("Mini App startup failed; existing Telegram bot continues")
     try:
