@@ -449,6 +449,9 @@ async def access_guard(handler, event, ctx):
     chat, user = message.chat, event.from_user
     text = (message.text or "") if isinstance(event, Message) else ""
 
+    # В режиме Mini App незнакомый аккаунт может только узнать свой ID.
+    if MINIAPP_ENABLED and user.id not in ADMIN_IDS and str(user.id) not in data.get("bind", {}) and not (text.startswith("/chatid") or text.startswith("/whoami")):
+        return None
     # проверка доступа
     if not (text.startswith("/chatid") or text.startswith("/whoami") or not ALLOWED_CHATS):
         if chat.type in ("group", "supergroup"):
