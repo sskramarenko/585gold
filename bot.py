@@ -2040,8 +2040,8 @@ async def cmd_ai_reset(message: Message):
 # ---------------------------------------------------------------- запуск C&B Office из группы
 
 OFFICE_URL = "https://t.me/CB585_bot?startapp"
-OFFICE_LAUNCH_AT = datetime(2026, 12, 4, 8, 0, tzinfo=MSK)
-OFFICE_LAUNCH_KEY = "office:launch:2026-12-04"
+OFFICE_LAUNCH_AT = datetime(2026, 12, 3, 8, 0, tzinfo=MSK)
+OFFICE_LAUNCH_KEY = "office:launch:2026-12-03"
 OFFICE_ANNOUNCEMENT = (
     "<b>Коллеги, обновили нашего бота C&amp;B585.</b>\n\n"
     "Теперь запоминать команды не нужно. По кнопке ниже открывается C&amp;B Office прямо в Telegram.\n\n"
