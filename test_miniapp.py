@@ -87,6 +87,7 @@ async def test():
                 await call(102,"historyfix",{"period":closed,"values":{worker:100},"reason":"test"},expected=400)
                 await call(101,"fact",{"employee":worker,"code":"a","fact":70})
                 await call(101,"historyfix",{"period":closed,"values":{worker:100,other:0},"reason":"Synthetic correction"})
+                hist=b.data["kpi_history"]  # rollback replaces nested objects
                 assert hist[worker][closed]["percent"]==100
                 assert hist[other][closed]["percent"]==0
                 assert hist[worker][closed]["revisions"][0]["before"]["percent"]==120
