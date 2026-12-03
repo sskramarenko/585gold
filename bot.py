@@ -29,6 +29,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import aiohttp
+import office_projects as op
+import office_login as ol
+import sys
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -50,7 +53,7 @@ MORNING_HOUR = 10           # час утренних напоминаний (М
 THANKS_SUMMARY_WEEKDAY = 4  # пятница — итоги благодарностей
 THANKS_SUMMARY_HOUR = 17
 
-VERSION = "2026-12-03 · Mini App RC2.1"   # видно в логах и по команде /version
+VERSION = "2026-12-03 · Mini App RC3"   # видно в логах и по команде /version
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
@@ -263,6 +266,8 @@ DEFAULT_DATA = {
     "chats": [],          # где бот прописан
     "done": {},           # отметки «уже напоминал»
     "next_id": 1,
+    "projects": [],
+    "project_settings": {},
 }
 data: dict = dict(DEFAULT_DATA)
 
@@ -1119,9 +1124,9 @@ def kpi_result(item: dict) -> float | None:
     return fact / plan * 100
 
 
-def premium_percent(emp: str) -> tuple[float, list[str], bool]:
+def premium_percent(emp: str, period: str | None = None) -> tuple[float, list[str], bool]:
     """Итоговый процент премии, расшифровка и признак полноты данных."""
-    card = kpi_card(emp)
+    card = op.effective(sys.modules[__name__], emp, kpi_card(emp), period)
     total, lines, complete = 0.0, [], True
     for code, item in card.items():
         res = kpi_result(item)
@@ -1176,7 +1181,7 @@ async def cmd_card(message: Message):
         await message.answer(ask_who(variants, parts[1]))
         return
     total, lines, complete = premium_percent(emp)
-    period = now_msk().strftime("%m.%Y")
+    period = op.period(sys.modules[__name__]) if data.get("project_settings", {}).get("enabled") else now_msk().strftime("%m.%Y")
     await message.answer(
         f"📊 <b>Карта: {emp}</b> · {period}\n\n" + "\n".join(lines) +
         f"\n\n<b>Итого премия: {total:.1f}%</b>" + ("" if complete else "\n<i>Не все факты внесены</i>") +
@@ -1240,6 +1245,8 @@ def _kpi_edit(message: Message, field_name: str) -> str:
         return (f"Нет такого KPI у {emp}.\nЕсть: {names}\n\n"
                 f"Добавить новый: <code>/addkpi {emp.split()[0]} качество Качество данных</code>")
 
+    if code == op.CODE and field_name in ("факт", "план") and op.active(sys.modules[__name__]):
+        return "Прогресс по проектам рассчитывается автоматически из реестра проектов."
     if field_name == "вес":
         card[code]["weight"] = num
         total_w = sum(i["weight"] for i in card.values())
@@ -1322,6 +1329,9 @@ async def cmd_delkpi(message: Message):
     if not code:
         await message.answer(f"Нет такого KPI. Есть: {', '.join(card)}")
         return
+    if code == op.CODE and op.active(sys.modules[__name__]):
+        await message.answer("Автоматический проектный KPI нельзя удалить.")
+        return
     name = card.pop(code)["name"]
     save_data()
     await message.answer(f"➖ Убрал «{name}» у {emp}. Сумма весов: "
@@ -1377,6 +1387,9 @@ async def cmd_kpi_type(message: Message):
     if code not in card:
         await message.answer(f"Нет такого KPI. Есть: {', '.join(card)}")
         return
+    if code == op.CODE and op.active(sys.modules[__name__]):
+        await message.answer("Направление проектного KPI задано автоматически.")
+        return
     card[code]["type"] = parts[3].lower()
     save_data()
     await message.answer(f"«{card[code]['name']}» для {emp}: теперь «{parts[3].lower()} — лучше»")
@@ -1398,7 +1411,7 @@ async def cmd_premium_one(message: Message):
 
 @router.message(Command("bonuses", "премии"))
 async def cmd_premiums(message: Message):
-    period = now_msk().strftime("%m.%Y")
+    period = op.period(sys.modules[__name__]) if data.get("project_settings", {}).get("enabled") else now_msk().strftime("%m.%Y")
     rows, missing = [], []
     for emp in premium_list():
         total, _, complete = premium_percent(emp)
@@ -1426,17 +1439,18 @@ async def cmd_close_month(message: Message):
         if any(period in data["kpi_history"].get(n, {}) for n in premium_list()):
             await message.answer("Месяц уже закрыт.")
             return
-        if any(not data["kpi"].get(n) or any(i["fact"] is None for i in data["kpi"][n].values()) or abs(sum(i["weight"] for i in data["kpi"][n].values())-100)>1e-6 for n in premium_list()):
+        if any(not data["kpi"].get(n) or any(i["fact"] is None for i in op.effective(sys.modules[__name__], n, data["kpi"][n], period).values()) or abs(sum(i["weight"] for i in data["kpi"][n].values())-100)>1e-6 for n in premium_list()):
             await message.answer("Внесите все факты и проверьте веса KPI.")
             return
     lines = [f"🔒 <b>Месяц {period} зафиксирован</b>\n"]
     for emp in premium_list():
-        total, _, _ = premium_percent(emp)
+        total, _, _ = premium_percent(emp, period)
         card = kpi_card(emp)
+        effective_card = op.effective(sys.modules[__name__], emp, card, period)
         data["kpi_history"].setdefault(emp, {})[period] = {
             "percent": round(total, 1),
             "items": {c: {"plan": i["plan"], "fact": i["fact"], "weight": i["weight"]}
-                      for c, i in card.items()},
+                      for c, i in effective_card.items()},
         }
         lines.append(f"• {emp} — {total:.1f}%")
         for item in card.values():
@@ -2079,11 +2093,62 @@ async def office_launch(bot: Bot, now: datetime) -> bool:
     log.info("C&B Office launch announcement sent")
     return True
 
+# ---------------------------------------------------------------- C&B Office: private commands
+
+@router.message(Command("office_login"))
+async def cmd_office_login(message: Message):
+    uid = message.from_user.id
+    if message.chat.type != "private":
+        await message.answer("Для входа с компьютера отправь /office_login в личный чат с ботом.")
+        return
+    if not MINIAPP_ENABLED or str(uid) not in data.get("bind", {}):
+        await message.answer("Нет подтверждённой привязки.")
+        return
+    try:
+        code = ol.issue(uid)
+    except ValueError as e:
+        await message.answer(str(e))
+        return
+    await message.answer(f"Код входа в C&amp;B Office: <code>{code}</code>\nДействует 5 минут, только один раз. Никому не пересылай.")
+
+@router.message(Command("projects_import"))
+async def cmd_projects_import(message: Message):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await message.answer("Импорт проектов доступен руководителю только в личном чате.")
+        return
+    doc = message.reply_to_message.document if message.reply_to_message else None
+    if not doc or (doc.file_size or 0) > 200000:
+        await message.answer("Ответь командой /projects_import на JSON-файл с проектами.")
+        return
+    import copy
+    before = None
+    try:
+        buf = await message.bot.download(doc)
+        payload = json.loads(buf.read().decode("utf-8"))
+        before = copy.deepcopy(data)
+        emp = data.get("bind", {}).get(str(message.from_user.id))
+        if not emp:
+            raise ValueError("Нет привязки руководителя")
+        count = op.import_config(sys.modules[__name__], payload, emp)
+        tmp = DATA_FILE.with_name(DATA_FILE.name + ".projects-tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
+        DIRTY["flag"] = True
+    except Exception:
+        if before is not None:
+            data.clear()
+            data.update(before)
+        await message.answer("Не удалось загрузить проекты. Данные не изменены.")
+        return
+    backed = await backup_to_telegram(message.bot, "после импорта проектов")
+    await message.answer(f"Добавлено проектов: {count}. Всего: {len(data['projects'])}. Миссия сохранена. "
+                         + ("Резервная копия сохранена." if backed else "Резервная копия пока не подтверждена."))
+
 # ---------------------------------------------------------------- справка
 
 HELP = (
     "🤖 <b>Бот отдела C&amp;B</b>\n\n"
-    "Открыть приложение: /office\n\n"
+    "Открыть приложение: /office · вход с ПК: /office_login (личный чат)\n\n"
     "<b>Поручения</b>\n"
     "/task — поставить: <code>/task Оля свести оклады до 20.10</code>\n"
     "    нескольким сразу: <code>/task Максим, Вика Г., Света отчёт до 19 окт</code>\n"

@@ -1,5 +1,6 @@
 """Mutations for the shared bot state. Never accept a client-supplied database."""
 import copy,math,re,uuid
+import office_projects as op
 from datetime import date,datetime,timedelta
 
 def req(ok,msg="Недостаточно прав"):
@@ -24,6 +25,8 @@ def change(b,emp,admin,uid,chat,a,f):
         return n
     def note(s,target=chat,buttons=None,pin=False):
         notes.append((target,s,buttons,pin))
+    if a in ("projectnew","projectmembers","projectprogress"):
+        return op.change_project(b,emp,admin,a,f)
     if a=="newtask":
         manager()
         names=f.get("who")
@@ -66,6 +69,9 @@ def change(b,emp,admin,uid,chat,a,f):
         else:
             req(isinstance(code,str) and code in card,"Показатель изменён. Обнови страницу")
             item=card[code]
+            if code==op.CODE and op.active(b):
+                req(a=="editkpi","Проектный KPI рассчитывается автоматически")
+                req(f.get("plan")==100 and f.get("type")=="больше","План 100 и направление закреплены")
         if a=="fact": item["fact"]=num(f.get("fact"))
         elif a=="delkpi":
             req(len(card)>1,"Нельзя удалить последний показатель")
@@ -82,11 +88,11 @@ def change(b,emp,admin,uid,chat,a,f):
         req(all(d["kpi"].get(n) for n in names),"Не все карты созданы")
         req(not any(period in d["kpi_history"].get(n,{}) for n in names),"Месяц уже закрыт")
         for n in names:
-            c=d["kpi"][n]
+            c=op.effective(b,n,d["kpi"][n],period)
             req(all(i["fact"] is not None for i in c.values()) and abs(sum(i["weight"] for i in c.values())-100)<1e-6,"Внеси все факты и проверь веса")
         for n in names:
-            total,_,_=b.premium_percent(n); c=d["kpi"][n]
-            d["kpi_history"].setdefault(n,{})[period]={"percent":round(total,1),"items":copy.deepcopy(c)}
+            total,_,_=b.premium_percent(n,period); c=d["kpi"][n]
+            d["kpi_history"].setdefault(n,{})[period]={"percent":round(total,1),"items":op.effective(b,n,c,period)}
             for i in c.values(): i["fact"]=None
     elif a=="newvac":
         manager(); n=employee(f.get("who")); start=day(f.get("start")); end=day(f.get("end"))

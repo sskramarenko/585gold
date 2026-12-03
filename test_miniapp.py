@@ -109,6 +109,48 @@ async def test():
     assert len(ab.sent)==1 and ab.sent[0][0]==-10001
     assert ab.sent[0][2]["reply_markup"].inline_keyboard[0][0].url==b.OFFICE_URL
     assert ab.pinned==[(-10001,42)]
+    # Project KPI: positive change credits participants at that moment only.
+    import office_projects as op
+    import office_login as ol
+    from datetime import datetime, timezone
+    b.now_msk=lambda: datetime(2027,1,15,12,tzinfo=b.MSK)
+    old_tasks=copy.deepcopy(b.data["tasks"])
+    old_kpi=copy.deepcopy(b.data["kpi"])
+    payload={"mission":"Synthetic mission","projects":[{"id":"test-project","year":2027,"title":"Synthetic project","description":"Test description"}]}
+    assert op.import_config(b,payload,manager)==1
+    assert op.import_config(b,payload,manager)==0
+    assert b.data["tasks"]==old_tasks and b.data["kpi"]==old_kpi
+    b.data["kpi"][worker]={"проекты":{"name":"Project KPI","weight":100,"plan":100,"fact":75,"type":"больше"}}
+    b.data["kpi"][other]=copy.deepcopy(b.data["kpi"][worker])
+    assert op.effective(b,worker,b.data["kpi"][worker],"2026-12")["проекты"]["fact"]==75
+    assert op.effective(b,worker,b.data["kpi"][worker],"2027-01")["проекты"]["fact"]==0
+    def project(a,who=manager,admin=True,**kw):
+        return op.change_project(b,who,admin,a,{"project_id":"test-project",**kw})
+    rejected(lambda:project("projectmembers",worker,False,members=[worker]))
+    project("projectmembers",members=[worker,other])
+    rejected(lambda:project("projectprogress",worker,False,progress=10,expected=0,comment=""))
+    project("projectprogress",worker,False,progress=10,expected=0,comment="Synthetic work")
+    assert op.score(b,worker,"2027-01")==100 and op.score(b,other,"2027-01")==100
+    assert op.score(b,manager,"2027-01")==0 and op.score(b,worker,"2027-02")==0
+    rejected(lambda:project("projectprogress",worker,False,progress=11,expected=0,comment="stale"))
+    rejected(lambda:project("projectprogress",worker,False,progress=5,expected=10,comment="no"))
+    project("projectmembers",members=[other])
+    assert op.score(b,worker,"2027-01")==100
+    b.now_msk=lambda:datetime(2027,2,1,12,tzinfo=b.MSK)
+    assert op.effective(b,worker,b.data["kpi"][worker],"2027-02")["проекты"]["fact"]==0
+    assert b.premium_percent(worker,"2027-01")[0]==100
+    assert b.premium_percent(worker,"2027-02")[0]==0
+    code=ol.issue(102,1000)
+    session,uid=ol.exchange(code,1001)
+    assert uid==102 and ol.user(session,1002)==102
+    rejected(lambda:ol.exchange(code,1003))
+    assert ol.user(session,30000) is None
+    expired=ol.issue(103,31000)
+    rejected(lambda:ol.exchange(expired,31301))
+    code=ol.issue(102,32000)
+    session,uid=ol.exchange(code,32001)
+    ol.revoke(session)
+    assert ol.user(session,32002) is None
     print("Mini App smoke tests passed")
 
 if __name__=="__main__": asyncio.run(test())

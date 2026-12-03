@@ -1,5 +1,6 @@
 """Telegram-signed authentication and restricted snapshot for C&B Office."""
 import hashlib,hmac,json,time
+import office_projects as op
 from urllib.parse import parse_qsl
 
 def verify(raw,token,now=None):
@@ -20,11 +21,11 @@ def verify(raw,token,now=None):
 def snapshot(b,emp,admin,uid,chat,members):
     d=b.data
     tasks=[{k:t[k] for k in ("id","what","who","deadline","done","closed_at","closed_by") if k in t} for t in d["tasks"] if admin or emp in t["who"]]
-    kpi={n:[{"code":c,**x} for c,x in card.items()] for n,card in d["kpi"].items() if admin or n==emp}
+    kpi={n:[{"code":c,**x} for c,x in op.effective(b,n,card).items()] for n,card in d["kpi"].items() if admin or n==emp}
     history={n:{p:{"percent":x["percent"]} for p,x in hist.items()} for n,hist in d["kpi_history"].items() if admin or n==emp}
     offs=[{k:x[k] for k in ("id","who","date","why","status") if k in x} for x in d["dayoffs"] if admin or x.get("user_id")==uid]
     return {"role":emp,"admin":admin,"staff":list(b.EMPLOYEES),"managers":sorted({n for u,n in members.items() if int(u) in b.ADMIN_IDS}),"data":{
         "tasks":tasks,"kpi":kpi,"history":history,"vac":[{k:v[k] for k in ("who","start","end")} for v in d["vacations"]],
         "dayoffs":offs,"thanks":[{"to":x["to"],"from":x["from"],"why":x.get("why",""),"date":x["when"]} for x in d["thanks"]],
         "bd":[{"who":n,"date":v} for n,v in d["birthdays"].items()],
-        "scores":{x["name"]:x["points"] for x in d["scores"].get(str(chat),{}).values()},"next":d["next_id"]}}
+        "scores":{x["name"]:x["points"] for x in d["scores"].get(str(chat),{}).values()},"next":d["next_id"],"projects":d.get("projects",[]),"mission":d.get("project_settings",{}).get("mission",""),"kpiPeriod":op.period(b) if d.get("project_settings",{}).get("enabled") else ""}}
