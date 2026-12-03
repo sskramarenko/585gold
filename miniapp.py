@@ -4,6 +4,7 @@ from pathlib import Path
 from aiohttp import web
 from miniapp_auth import verify,snapshot
 from miniapp_actions import change
+import office_login as ol
 
 log=logging.getLogger("cb-miniapp")
 
@@ -27,10 +28,29 @@ async def start(b,bot):
         return web.Response(text=(Path(__file__).parent/"miniapp_live.html").read_text(encoding="utf-8"),content_type="text/html")
     async def health(request):
         return web.json_response({"status":"ok","app":"cb-office"})
+    async def login(request):
+        try:
+            body=await request.json()
+            session,uid=ol.exchange(body.get("code"))
+            emp=members.get(str(uid))
+            if not emp or b.data.get("bind",{}).get(str(uid))!=emp:
+                ol.revoke(session)
+                raise ValueError()
+        except Exception:
+            return web.json_response({"error":"Код неверен, истёк или нет доступа. Запроси новый в личном чате с ботом."},status=403)
+        response=web.json_response({"ok":True})
+        response.set_cookie("cb_session",session,max_age=28800,httponly=True,secure=True,samesite="Strict",path="/")
+        return response
+    async def logout(request):
+        ol.revoke(request.cookies.get("cb_session"))
+        response=web.json_response({"ok":True})
+        response.del_cookie("cb_session",path="/")
+        return response
     async def api(request):
         try:
             body=await request.json()
-            uid=verify(body.get("initData"),token)
+            raw=body.get("initData")
+            uid=verify(raw,token) if raw else ol.user(request.cookies.get("cb_session"))
             emp=members.get(str(uid))
             if not emp or b.data.get("bind",{}).get(str(uid))!=emp: raise ValueError()
             admin=uid in b.ADMIN_IDS
@@ -69,6 +89,8 @@ async def start(b,bot):
     app=web.Application(client_max_size=48*1024,middlewares=[headers])
     app.router.add_get("/",root)
     app.router.add_get("/health",health)
+    app.router.add_post("/api/login",login)
+    app.router.add_post("/api/logout",logout)
     app.router.add_post("/api/state",api)
     app.router.add_post("/api/action",api)
     runner=web.AppRunner(app,access_log=None)
