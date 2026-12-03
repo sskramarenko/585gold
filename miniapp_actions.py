@@ -1,6 +1,7 @@
 """Mutations for the shared bot state. Never accept a client-supplied database."""
 import copy,math,re,uuid
 import office_projects as op
+import office_kpi as ok
 from datetime import date,datetime,timedelta
 
 def req(ok,msg="Недостаточно прав"):
@@ -83,17 +84,10 @@ def change(b,emp,admin,uid,chat,a,f):
             card[code]=item
     elif a=="closemonth":
         manager()
-        period=(b.now_msk().replace(day=1)-timedelta(days=1)).strftime("%Y-%m")
-        names=b.premium_list()
-        req(all(d["kpi"].get(n) for n in names),"Не все карты созданы")
-        req(not any(period in d["kpi_history"].get(n,{}) for n in names),"Месяц уже закрыт")
-        for n in names:
-            c=op.effective(b,n,d["kpi"][n],period)
-            req(all(i["fact"] is not None for i in c.values()) and abs(sum(i["weight"] for i in c.values())-100)<1e-6,"Внеси все факты и проверь веса")
-        for n in names:
-            total,_,_=b.premium_percent(n,period); c=d["kpi"][n]
-            d["kpi_history"].setdefault(n,{})[period]={"percent":round(total,1),"items":op.effective(b,n,c,period)}
-            for i in c.values(): i["fact"]=None
+        ok.close_month(b,emp,f.get("period"))
+    elif a=="historyfix":
+        manager()
+        ok.correct(b,f.get("period"),f.get("values"),emp,f.get("reason"))
     elif a=="newvac":
         manager(); n=employee(f.get("who")); start=day(f.get("start")); end=day(f.get("end"))
         req(start<=end,"Окончание раньше начала")
