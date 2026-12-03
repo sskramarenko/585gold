@@ -30,6 +30,7 @@ from pathlib import Path
 
 import aiohttp
 import office_projects as op
+import office_kpi as ok
 import office_login as ol
 import sys
 from aiogram import Bot, Dispatcher, F, Router
@@ -53,7 +54,7 @@ MORNING_HOUR = 10           # час утренних напоминаний (М
 THANKS_SUMMARY_WEEKDAY = 4  # пятница — итоги благодарностей
 THANKS_SUMMARY_HOUR = 17
 
-VERSION = "2026-12-03 · Mini App RC3"   # видно в логах и по команде /version
+VERSION = "2026-12-03 · Mini App RC4"   # видно в логах и по команде /version
 
 MSK = timezone(timedelta(hours=3))
 BASE_DIR = Path(__file__).resolve().parent
@@ -1434,30 +1435,51 @@ async def cmd_close_month(message: Message):
     if not is_admin(message.from_user.id):
         await message.answer("Закрывать месяц может только руководитель.")
         return
-    period = (now_msk().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
-    if MINIAPP_ENABLED:
-        if any(period in data["kpi_history"].get(n, {}) for n in premium_list()):
-            await message.answer("Месяц уже закрыт.")
-            return
-        if any(not data["kpi"].get(n) or any(i["fact"] is None for i in op.effective(sys.modules[__name__], n, data["kpi"][n], period).values()) or abs(sum(i["weight"] for i in data["kpi"][n].values())-100)>1e-6 for n in premium_list()):
-            await message.answer("Внесите все факты и проверьте веса KPI.")
-            return
-    lines = [f"🔒 <b>Месяц {period} зафиксирован</b>\n"]
-    for emp in premium_list():
-        total, _, _ = premium_percent(emp, period)
-        card = kpi_card(emp)
-        effective_card = op.effective(sys.modules[__name__], emp, card, period)
-        data["kpi_history"].setdefault(emp, {})[period] = {
-            "percent": round(total, 1),
-            "items": {c: {"plan": i["plan"], "fact": i["fact"], "weight": i["weight"]}
-                      for c, i in effective_card.items()},
-        }
-        lines.append(f"• {emp} — {total:.1f}%")
-        for item in card.values():
-            item["fact"] = None
-    save_data()
-    lines.append("\nФакты обнулены, можно вносить новый месяц.")
-    await message.answer("\n".join(lines))
+    import copy
+    before = copy.deepcopy(data)
+    try:
+        period, totals = ok.close_month(sys.modules[__name__], my_name(message.from_user.id) or "Руководитель")
+        tmp = DATA_FILE.with_name(DATA_FILE.name + ".close-tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
+        DIRTY["flag"] = True
+    except Exception as e:
+        data.clear()
+        data.update(before)
+        await message.answer(str(e) if isinstance(e, ValueError) else "Не удалось сохранить архив. Факты не изменены.", parse_mode=None)
+        return
+    await message.answer("\n".join([f"Месяц {period} зафиксирован:"] + [f"{n} — {v:g}%" for n,v in totals.items()] + ["Архив сохранён. Факты нового месяца не заполнены."]), parse_mode=None)
+
+
+@router.message(Command("historyfix"))
+async def cmd_historyfix(message: Message):
+    if message.chat.type != "private" or not is_admin(message.from_user.id):
+        await message.answer("Корректировка архива доступна руководителю только в личном чате.")
+        return
+    import copy
+    before = copy.deepcopy(data)
+    try:
+        parts = (message.text or "").split(maxsplit=2)
+        if len(parts) != 3:
+            raise ValueError("Формат: /historyfix YYYY-MM Имя=100; Имя=0")
+        values = {}
+        for entry in parts[2].split(";"):
+            n, val = entry.rsplit("=", 1)
+            n = n.strip()
+            if n in values: raise ValueError("Сотрудник указан дважды")
+            values[n] = float(val.strip().replace(",", ".").removesuffix("%"))
+        totals = ok.correct(sys.modules[__name__], parts[1], values, my_name(message.from_user.id) or "Руководитель", "Подтверждённые руководителем итоги месяца")
+        tmp = DATA_FILE.with_name(DATA_FILE.name + ".history-tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
+        DIRTY["flag"] = True
+    except Exception as e:
+        data.clear()
+        data.update(before)
+        await message.answer(str(e) if isinstance(e, ValueError) else "Не удалось сохранить исправление.", parse_mode=None)
+        return
+    backed = await backup_to_telegram(message.bot, "после корректировки архива KPI")
+    await message.answer("\n".join([f"Архив {parts[1]} исправлен:"]+[f"{n} — {v:g}%" for n,v in totals.items()]+["Текущие факты не изменены.", "Резервная копия сохранена." if backed else "Резервная копия пока не подтверждена."]), parse_mode=None)
 
 
 @router.message(Command("history", "история"))

@@ -73,7 +73,27 @@ async def test():
                 await call(103,"fact",{"employee":other,"code":"b","fact":0})
                 assert b.premium_percent(other)[0]==100
                 await call(101,"closemonth")
+                import office_projects as op
+                closed=op.previous(b)
+                hist=b.data["kpi_history"]
+                assert hist[worker][closed]["percent"]==120
+                assert hist[worker][closed]["items"]["a"]["fact"]==120
+                assert hist[other][closed]["percent"]==100
+                assert hist[other][closed]["items"]["b"]["fact"]==0
+                assert b.data["kpi"][worker]["a"]["fact"] is None
+                assert (await call(102))["data"]["history"][worker][closed]["percent"]==120
+                assert other not in (await call(102))["data"]["history"]
                 await call(101,"closemonth",expected=400)
+                await call(102,"historyfix",{"period":closed,"values":{worker:100},"reason":"test"},expected=400)
+                await call(101,"fact",{"employee":worker,"code":"a","fact":70})
+                await call(101,"historyfix",{"period":closed,"values":{worker:100,other:0},"reason":"Synthetic correction"})
+                hist=b.data["kpi_history"]  # rollback replaces nested objects
+                assert hist[worker][closed]["percent"]==100
+                assert hist[other][closed]["percent"]==0
+                assert hist[worker][closed]["revisions"][0]["before"]["percent"]==120
+                assert b.data["kpi"][worker]["a"]["fact"]==70
+                assert (await call(102))["data"]["history"][worker][closed]["corrected"]
+                assert json.loads(b.DATA_FILE.read_text())==b.data
                 await call(101,"newvac",{"who":worker,"start":"2027-02-01","end":"2027-02-07"})
                 await call(102,"newoff",{"date":"2027-02-08","why":"synthetic"})
                 did=b.data["dayoffs"][0]["id"]
