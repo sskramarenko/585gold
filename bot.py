@@ -2121,10 +2121,11 @@ async def cmd_projects_import(message: Message):
         await message.answer("Ответь командой /projects_import на JSON-файл с проектами.")
         return
     import copy
-    before = copy.deepcopy(data)
+    before = None
     try:
         buf = await message.bot.download(doc)
         payload = json.loads(buf.read().decode("utf-8"))
+        before = copy.deepcopy(data)
         emp = data.get("bind", {}).get(str(message.from_user.id))
         if not emp:
             raise ValueError("Нет привязки руководителя")
@@ -2134,8 +2135,9 @@ async def cmd_projects_import(message: Message):
         os.replace(tmp, DATA_FILE)
         DIRTY["flag"] = True
     except Exception:
-        data.clear()
-        data.update(before)
+        if before is not None:
+            data.clear()
+            data.update(before)
         await message.answer("Не удалось загрузить проекты. Данные не изменены.")
         return
     backed = await backup_to_telegram(message.bot, "после импорта проектов")
