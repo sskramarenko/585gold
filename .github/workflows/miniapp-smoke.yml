@@ -1,7 +1,7 @@
 name: Mini App smoke tests
 on:
   push:
-    branches: [mini-app, office-projects-rc3]
+    branches: [mini-app, office-projects-rc3, office-kpi-rc4]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install "aiogram>=3.7,<4" "aiohttp>=3.9,<4"
-      - run: python -m py_compile bot.py miniapp.py miniapp_auth.py miniapp_actions.py test_miniapp.py office_projects.py office_login.py
+      - run: python -m py_compile bot.py miniapp.py miniapp_auth.py miniapp_actions.py test_miniapp.py office_projects.py office_login.py office_kpi.py
       - run: python test_miniapp.py
       - name: Check frontend JavaScript syntax
         run: |
